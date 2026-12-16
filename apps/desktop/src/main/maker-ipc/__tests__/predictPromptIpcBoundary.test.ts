@@ -58,6 +58,7 @@ const h = vi.hoisted(() => ({
         lastTurnEndedAt?: number | null;
       }
     | undefined,
+  botCapabilitiesJson: null as string | null,
   dbReads: 0,
 }));
 
@@ -241,24 +242,27 @@ vi.mock('../../logger.js', () => ({
 }));
 vi.mock('../../appSessionState.js', () => ({ getDataOwnerLifetime: () => 0, activeOwnerScopeKey: () => h.ownerScope }));
 vi.mock('../../localDb/client/current.js', () => ({
-  getDbClient: () => ({
-    drizzle: {
-      select: () => ({
-        from: () => ({
-          where: () => {
-            h.dbReads += 1;
-            const row =
-              h.dbReads >= 2 && h.sessionRowAfterDrain !== undefined
-                ? h.sessionRowAfterDrain
-                : h.sessionRow;
-            return Promise.resolve(
-              row ? [{ activeTurnStartedAt: 1, lastTurnEndedAt: 2, ...row }] : [],
-            );
-          },
+  getDbClient: () => {
+    const where = () => {
+      h.dbReads += 1;
+      const row =
+        h.dbReads >= 2 && h.sessionRowAfterDrain !== undefined
+          ? h.sessionRowAfterDrain
+          : h.sessionRow;
+      return Promise.resolve(
+        row ? [{ activeTurnStartedAt: 1, lastTurnEndedAt: 2, botCapabilitiesJson: h.botCapabilitiesJson, ...row }] : [],
+      );
+    };
+    const joined = { where, leftJoin: () => joined };
+    const chain = { where, leftJoin: () => joined };
+    return {
+      drizzle: {
+        select: () => ({
+          from: () => chain,
         }),
-      }),
-    },
-  }),
+      },
+    };
+  },
 }));
 vi.mock('../promptPrediction.js', () => ({
   generatePromptPrediction: h.predict,
@@ -316,6 +320,7 @@ beforeEach(() => {
     lastTurnEndedAt: 2,
   };
   h.sessionRowAfterDrain = undefined;
+  h.botCapabilitiesJson = null;
   _resetPromptPredictionCacheForTests();
   resetPromptPredictionStopLedgerForTests();
   h.dbReads = 0;
@@ -521,6 +526,41 @@ describe('maker:predict-prompt — DB 防御纵深(远程会话拒绝)', () => {
 
     await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
     expect(h.predict).not.toHaveBeenCalled();
+  });
+});
+
+describe('maker:predict-prompt — 伙伴级输入推荐开关', () => {
+  it('伙伴关闭输入推荐(promptRecommendation=off)时静默返回 null,不调用付费模型', async () => {
+    h.botCapabilitiesJson = JSON.stringify({ promptRecommendation: 'off' });
+
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
+    expect(h.predict).not.toHaveBeenCalled();
+    expect(h.regenerateMaterial).not.toHaveBeenCalled();
+  });
+
+  it('伙伴跟随全局(promptRecommendation=inherit 或缺省)时照常预测', async () => {
+    h.botCapabilitiesJson = JSON.stringify({ promptRecommendation: 'inherit' });
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: '下一步做什么' });
+    expect(h.predict).toHaveBeenCalledTimes(1);
+
+    h.botCapabilitiesJson = null;
+    await expect(invokePredict({ ...VALID_REQUEST, sessionId: 'session-2' })).resolves.toEqual({ prompt: '下一步做什么' });
+    expect(h.predict).toHaveBeenCalledTimes(2);
+  });
+
+  it('伙伴配置损坏(非法 JSON)不拦截预测', async () => {
+    h.botCapabilitiesJson = '{"promptRecommendation": "off';
+
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: '下一步做什么' });
+    expect(h.predict).toHaveBeenCalledTimes(1);
+  });
+
+  it('已缓存的推荐结果在伙伴关闭开关后不再返回', async () => {
+    await invokePredict(VALID_REQUEST);
+    h.botCapabilitiesJson = JSON.stringify({ promptRecommendation: 'off' });
+
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
+    expect(h.predict).toHaveBeenCalledTimes(1);
   });
 });
 

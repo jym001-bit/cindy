@@ -17,6 +17,7 @@ export interface CompanionCapabilitiesValue {
   memory?: boolean;
   inputHandoff?: boolean;
   allowSchedulerFollow?: boolean;
+  promptRecommendation?: 'inherit' | 'off';
   systemSkillsOff?: string[];
   gender?: string;
   modelChain?: BotModelRoute[];
@@ -40,6 +41,8 @@ function referencedNames(raw: unknown, ids: string[] | undefined): Record<string
   return Object.keys(names).length ? names : undefined;
 }
 const portableRoute = (route: BotModelRoute) => !route.agentDeviceId;
+const promptRecommendation = (value: unknown): CompanionCapabilitiesValue['promptRecommendation'] =>
+  value === 'off' ? 'off' : undefined;
 const withoutModelGroup = ({ modelGroup: _group, ...route }: BotModelRoute): BotModelRoute => route;
 function carriedTaskModel(value: unknown): BotModelRoute | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
@@ -65,6 +68,8 @@ export function portableCompanionCapabilities(config: Record<string, unknown>, e
   for (const field of ['memory', 'inputHandoff', 'allowSchedulerFollow'] as const) {
     if (typeof config[field] === 'boolean') value[field] = config[field];
   }
+  const recommendation = promptRecommendation(config.promptRecommendation);
+  if (recommendation) value.promptRecommendation = recommendation;
   if (Array.isArray(config.systemSkillsOff)) value.systemSkillsOff = skillIds(config.systemSkillsOff);
   if (typeof config.gender === 'string' && config.gender.length <= 16) value.gender = config.gender;
   const chain = (explicitChain ?? []).filter(portableRoute).map(withoutModelGroup);
@@ -91,6 +96,8 @@ export function parseCompanionCapabilities(raw: unknown): CompanionCapabilitiesV
   for (const field of ['memory', 'inputHandoff', 'allowSchedulerFollow'] as const) {
     if (typeof input[field] === 'boolean') value[field] = input[field];
   }
+  const recommendation = promptRecommendation(input.promptRecommendation);
+  if (recommendation) value.promptRecommendation = recommendation;
   if (Array.isArray(input.systemSkillsOff)) value.systemSkillsOff = skillIds(input.systemSkillsOff);
   if (typeof input.gender === 'string' && input.gender.length <= 16) value.gender = input.gender;
   const chain = normalizeBotModelChain(input.modelChain).filter(portableRoute).map(withoutModelGroup).slice(0, BOT_MODEL_CHAIN_MAX);
@@ -104,7 +111,7 @@ export type CompanionArrivalNotice = 'permissions' | 'model' | 'model_setup' | '
 
 export function companionCapabilitiesPatch(value: CompanionCapabilitiesValue): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
-  for (const field of ['skills', 'skillMode', 'skillsExcluded', 'toolsets', 'toolsetMode', 'mcpServers', 'mcpMode', 'mcpServerNames', 'memory', 'inputHandoff', 'allowSchedulerFollow', 'systemSkillsOff'] as const) {
+  for (const field of ['skills', 'skillMode', 'skillsExcluded', 'toolsets', 'toolsetMode', 'mcpServers', 'mcpMode', 'mcpServerNames', 'memory', 'inputHandoff', 'allowSchedulerFollow', 'promptRecommendation', 'systemSkillsOff'] as const) {
     if (value[field] !== undefined) patch[field] = value[field];
   }
   Object.assign(patch, { modelOverride: null, modelChainOverride: null });

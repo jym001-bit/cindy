@@ -14952,6 +14952,10 @@
         "title": "Eingabeübergabe",
         "description": "Wenn dieser Freund bei einer Anmeldung, einem Passwort oder einem Code ankommt, den er nicht selbst eingeben kann, kann er dich bitten, die Eingabe auf einem deiner Geräte zu übernehmen. Deine Eingaben werden niemals mit ihm geteilt."
       },
+      "promptRecommendation": {
+        "title": "Nächste Nachricht vorschlagen",
+        "description": "Wenn deaktiviert, sagt dieser Freund nach einer Antwort nicht mehr voraus, was du als Nächstes schreiben willst; andere Unterhaltungen bleiben unverändert."
+      },
       "intro": "Wähle, welche Skills, Tools und MCP-Server dieser Freund nutzen kann. Änderungen gelten ab der nächsten Nachricht.",
       "projectIntro": "Dieser Freund übernimmt die Skills lokaler Plugins aus seinem Projekt.",
       "alwaysOn": "Immer an",

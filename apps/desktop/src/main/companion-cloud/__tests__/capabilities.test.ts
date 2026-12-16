@@ -43,6 +43,16 @@ describe('portable companion capabilities', () => {
       modelChain: [route('m1'), { nope: true }, route('m2', { agentDeviceId: 'x' })], taskModel: { model: '' } }))
       .toEqual({ skills: ['a'], modelChain: [route('m1')] });
   });
+
+  it('carries the per-companion prompt-recommendation switch only when turned off, and rejects unknown values', () => {
+    expect(portableCompanionCapabilities({ promptRecommendation: 'off' }, null)).toEqual({ promptRecommendation: 'off' });
+    expect(portableCompanionCapabilities({ promptRecommendation: 'inherit' }, null)).toEqual({});
+    expect(portableCompanionCapabilities({ promptRecommendation: true }, null)).toEqual({});
+    expect(parseCompanionCapabilities({ promptRecommendation: 'off' })).toEqual({ promptRecommendation: 'off' });
+    expect(parseCompanionCapabilities({ promptRecommendation: 'always' })).toEqual({});
+    expect(companionCapabilitiesPatch({ promptRecommendation: 'off' })).toMatchObject({ promptRecommendation: 'off' });
+    expect(companionCapabilitiesPatch({})).not.toHaveProperty('promptRecommendation');
+  });
 });
 
 describe('companionCapabilitiesPatch', () => {

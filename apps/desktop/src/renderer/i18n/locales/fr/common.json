@@ -15086,6 +15086,10 @@
         "title": "Saisie déléguée",
         "description": "Lorsque cet ami rencontre une connexion, un mot de passe ou un code qu'il ne peut pas saisir lui-même, il peut vous demander de le saisir sur l'un de vos appareils. Les valeurs saisies ne lui sont jamais communiquées."
       },
+      "promptRecommendation": {
+        "title": "Suggérer le prochain message",
+        "description": "Une fois désactivé, les réponses de cet ami ne prédisent plus votre prochain message ; les autres conversations restent inchangées."
+      },
       "intro": "Choisissez les skills, outils et serveurs MCP que cet ami peut utiliser. Les changements s’appliquent dès le prochain message.",
       "projectIntro": "Cet ami hérite des skills des plugins locaux de son projet.",
       "alwaysOn": "Toujours actif",
