@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { BOT_GROUP_RENDERED_BROADCAST_LABELS, hasLeadingBotGroupMention, prependBotGroupMention } from '@cindy/maker-shared/botGroupMentions';
 import {
   botGroupLiveTaskReplyLine, buildBotGroupLiveTaskCard, buildBotGroupQuoteCard, isBotGroupNoReplyText, readBotGroupLiveTaskCard,
@@ -16,6 +16,10 @@ export interface GroupTaskCardsDeps {
   post: (roomId: string, actorId: string, body: { operationId: string; content: unknown[]; mentions: string[]; threadRootId?: string }) =>
     Promise<{ id?: string; revision?: number } | undefined>;
   competingMentionLabels: (roomId: string, requesterId: string) => Promise<readonly string[]>;
+  resolveResultTeammates: (roomId: string, authorId: string, text: string) => Promise<readonly string[]>;
+  continueResult: (roomId: string, input: {
+    messageId: string; operationId: string; teammateIds: readonly string[]; mentions: readonly string[];
+  }) => Promise<void>;
   edit: (roomId: string, messageId: string, actorId: string, body: { operationId: string; expectedRevision: number; content: unknown[] }) =>
     Promise<{ revision?: number } | undefined>;
   readMessage?: (roomId: string, messageId: string) => Promise<{ content: unknown[]; revision?: number; deleted?: boolean } | undefined>;
@@ -217,7 +221,8 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       const op = opOf('task-result', key, turn);
       return card.outbox?.some(item => item.op === op) || card.answers?.includes(op) ? card
         : { ...card, answers: [...(card.answers ?? []), op].slice(-TURNS_KEPT),
-          outbox: [...(card.outbox ?? []), { op, kind: 'result', text, deduplicateRequester: true }] };
+          outbox: [...(card.outbox ?? []), { op, kind: 'result', text, deduplicateRequester: true,
+            ...(/[@＠]/u.test(text) ? { postMentions: null } : {}) }] };
     });
   }
 
@@ -245,40 +250,78 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       const messageId = messageIdOf(key, card);
       const drop = (fresh: ChatLiveTaskCardRecord) => ({ ...fresh, outbox: fresh.outbox?.filter(other => other.op !== item.op) });
       const result = item.kind === 'result';
-      const names = result && !!card.requesterId;
+      const requesterId = result ? card.requesterId : null;
       const threadRootId = result ? card.threadRootId : card.threadRootId ?? messageId;
+      const resolveTeammates = result && item.postMentions === null;
+      const prepareText = !!requesterId && !!card.requesterName && item.postText === undefined;
+      const stillPending = () => deps.current() && deps.store().read()[key]?.outbox?.[0]?.op === item.op;
+      const updateItem = (change: Partial<typeof item>) => update(key, fresh => ({
+        ...fresh, outbox: fresh.outbox?.map(other => other.op === item.op ? { ...other, ...change } : other),
+      }));
       let text = item.postText ?? item.text;
-      if (names && card.requesterName && item.postText === undefined) {
-        if (!item.deduplicateRequester) {
-          text = `@${card.requesterName} ${item.text}`;
-        } else {
-          const needsRoster = item.text.trim().length > card.requesterName.trim().length + 1
-            && hasLeadingBotGroupMention(item.text, card.requesterName);
-          const labels = needsRoster ? [
-            ...BOT_GROUP_RENDERED_BROADCAST_LABELS,
-            ...await deps.competingMentionLabels(card.roomId, card.requesterId!).catch(() => []),
-          ] : [];
-          text = prependBotGroupMention(item.text, card.requesterName, labels);
-          if (!deps.current() || deps.store().read()[key]?.outbox?.[0]?.op !== item.op) return;
-          update(key, fresh => ({ ...fresh, outbox: fresh.outbox?.map(other => other.op === item.op ? { ...other, postText: text } : other) }));
-        }
-      }
+      let mentions = item.postMentions ?? (requesterId ? [requesterId] : []);
+      let continuation = item.continuation;
       try {
-        await deps.post(card.roomId, card.botId, {
-          operationId: item.op, mentions: names ? [card.requesterId!] : [],
-          ...(threadRootId ? { threadRootId } : {}),
-          content: [...(result && card.quote ? [buildBotGroupQuoteCard(card.quote)] : []),
-            { type: 'text', text }],
-        });
+        if (requesterId && prepareText) {
+          if (!item.deduplicateRequester) {
+            text = `@${card.requesterName} ${item.text}`;
+          } else {
+            const needsRoster = item.text.trim().length > card.requesterName.trim().length + 1
+              && hasLeadingBotGroupMention(item.text, card.requesterName);
+            const labels = needsRoster ? [
+              ...BOT_GROUP_RENDERED_BROADCAST_LABELS,
+              ...await deps.competingMentionLabels(card.roomId, requesterId).catch(() => []),
+            ] : [];
+            if (!stillPending()) return;
+            text = prependBotGroupMention(item.text, card.requesterName, labels);
+          }
+        }
+        if (resolveTeammates) {
+          const teammates = await deps.resolveResultTeammates(card.roomId, card.botId, item.text).catch(error => {
+            deps.log?.warn('Group task result mentions could not be resolved', chatErrorDiagnostic(error));
+            return [];
+          });
+          if (!stillPending()) return;
+          mentions = [...new Set([...mentions, ...teammates])];
+          if (teammates.length) continuation = { operationId: randomUUID(), teammateIds: [...new Set(teammates)] };
+        }
+        if (resolveTeammates || (prepareText && item.deduplicateRequester)) {
+          updateItem({ postText: text, ...(resolveTeammates ? { postMentions: mentions, continuation } : {}) });
+        }
+        if (!continuation?.messageId) {
+          const posted = await deps.post(card.roomId, card.botId, {
+            operationId: item.op, mentions,
+            ...(threadRootId ? { threadRootId } : {}),
+            content: [...(result && card.quote ? [buildBotGroupQuoteCard(card.quote)] : []),
+              { type: 'text', text }],
+          });
+          if (!stillPending()) return;
+          if (continuation) {
+            if (!posted?.id) throw new Error('GROUP_TASK_RESULT_RECEIPT_MISSING');
+            continuation = { ...continuation, messageId: posted.id };
+            updateItem({ continuation });
+            deps.changed(card.roomId);
+          }
+        }
+        if (continuation?.messageId && stillPending()) {
+          await deps.continueResult(card.roomId, {
+            messageId: continuation.messageId, operationId: continuation.operationId,
+            teammateIds: continuation.teammateIds, mentions,
+          });
+        }
         update(key, drop);
         deps.changed(card.roomId);
       } catch (error) {
         const refusal = deps.refusal(error);
         const attempts = (item.attempts ?? 0) + 1;
-        const giveUp = attempts >= POST_ATTEMPTS || refusal.final;
-        if (giveUp) warn('Group task message could not be posted')(error);
-        update(key, fresh => giveUp ? drop(fresh) : { ...fresh, outbox: fresh.outbox?.map(other => other.op !== item.op ? other
-          : { ...other, attempts, retryAt: Math.max(Date.now() + 15_000 * 2 ** (attempts - 1), refusal.retryAt ?? 0) }) });
+        const continuationBlocked = continuation?.messageId && ['DISCUSSION_ACTIVE', 'PLAN_OPEN'].includes(chatErrorDiagnostic(error).code);
+        const giveUp = attempts >= POST_ATTEMPTS || (refusal.final && !continuationBlocked);
+        if (giveUp) {
+          warn(continuation?.messageId ? 'Group task result could not start teammate replies' : 'Group task message could not be posted')(error);
+          update(key, drop);
+        } else {
+          updateItem({ attempts, retryAt: Math.max(Date.now() + 15_000 * 2 ** (attempts - 1), refusal.retryAt ?? 0) });
+        }
         if (!giveUp) return;
       }
     }

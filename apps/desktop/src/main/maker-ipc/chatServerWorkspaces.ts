@@ -76,6 +76,10 @@ const liveTaskCard = z.object({
   outbox: z.array(z.object({ op: z.string(), kind: z.enum(['reply', 'result']), text: z.string(),
     deduplicateRequester: z.literal(true).optional(),
     postText: z.string().optional(),
+    postMentions: z.array(z.string().uuid()).nullable().optional(),
+    continuation: z.object({
+      operationId: z.string().uuid(), teammateIds: z.array(z.string().uuid()), messageId: z.string().uuid().optional(),
+    }).optional(),
     attempts: z.number().int().nonnegative().optional(), retryAt: z.number().optional() })).optional(),
   openerTaskId: z.string().optional(),
   answers: z.array(z.string()).optional(),

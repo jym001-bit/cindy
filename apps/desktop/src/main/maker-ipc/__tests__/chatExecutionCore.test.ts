@@ -73,7 +73,7 @@ describe('group task card refresh', () => {
     const cards = createGroupTaskCards({
       current: () => true, store: () => ({ ...journal, read: () => ({ ...stored }), save: value => { stored = value; } }),
       deviceId: () => 'desktop', post: async () => ({ id: 'posted' }), edit: async () => ({ revision: 2 }),
-      competingMentionLabels: async () => [], refusal: () => ({ final: false, gone: false }),
+      competingMentionLabels: async () => [], resolveResultTeammates: async () => [], continueResult: vi.fn(), refusal: () => ({ final: false, gone: false }),
       inputSender: async () => 'child', storedReply: async () => null,
       labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
       changed() {},
@@ -153,7 +153,7 @@ describe('group task card refresh', () => {
     const cards = createGroupTaskCards({
       current: () => current, store: () => ({ ...journal, read: () => ({ ...stored }), save: value => { stored = value; } }),
       deviceId: () => 'desktop', post: vi.fn(), edit: async () => ({ revision: 2 }),
-      competingMentionLabels: async () => [], refusal: () => ({ final: true, gone: false }),
+      competingMentionLabels: async () => [], resolveResultTeammates: async () => [], continueResult: vi.fn(), refusal: () => ({ final: true, gone: false }),
       inputSender: async () => null, storedReply: async () => null,
       labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
       changed() {},
@@ -210,6 +210,7 @@ describe('group task card refresh', () => {
       }),
       deviceId: () => 'desktop', post, edit: async () => ({ revision: 2 }),
       competingMentionLabels: async () => [],
+      resolveResultTeammates: async () => [], continueResult: vi.fn(),
       refusal: () => ({ final: false, gone: false }),
       readTask: async () => ({ title: 'Review', state: 'idle' }),
       inputSender: async () => 'child', storedReply: async () => null,
@@ -274,6 +275,7 @@ describe('group task card refresh', () => {
         if (rosterUnavailable) throw new Error('Roster unavailable');
         return labels;
       },
+      resolveResultTeammates: async () => [], continueResult: vi.fn(),
       edit: async () => ({ revision: 2 }),
       refusal: () => ({ final: false, gone: false }),
       readTask: async () => ({ title: 'Fix task result mention', state: 'idle' }),
@@ -301,13 +303,16 @@ describe('group task card refresh', () => {
     { text: '＠Alice', expected: '@Alice', rosterReads: 0 },
     { text: 'done', expected: '@Alice done', rosterReads: 0 },
     { text: '@Alice2 done', expected: '@Alice @Alice2 done', rosterReads: 0 },
-  ])('freezes the new result "$text" before posting and keeps it on retry', async ({ text, expected, rosterReads }) => {
+    { text: '@Luna done', expected: '@Alice @Luna done', rosterReads: 0, teammateIds: ['teammate-1'] },
+    { text: '@Luna please review', expected: '@Luna please review', rosterReads: 0, teammateIds: ['teammate-1'], noRequester: true },
+  ])('freezes the new result "$text" before posting and keeps it on retry', async ({ text, expected, rosterReads, teammateIds, noRequester }) => {
     let stored: Record<string, ChatLiveTaskCardRecord> = {
       card: {
         taskId: 'child', openerTaskId: 'opener', deviceId: 'desktop',
         title: 'Review', requesterName: 'Alice', botName: 'Cindy', state: 'idle',
-        roomId: 'room', botId: 'bot', threadRootId: null, requesterId: 'requester-1', revision: 1, createdAt: Date.now(),
-        outbox: [{ op: 'result-1', kind: 'result', text, deduplicateRequester: true }],
+        roomId: 'room', botId: 'bot', threadRootId: null, requesterId: noRequester ? null : 'requester-1', revision: 1, createdAt: Date.now(),
+        outbox: [{ op: 'result-1', kind: 'result', text, deduplicateRequester: true,
+          ...(teammateIds ? { postMentions: null } : {}) }],
       },
     };
     const prepared: Array<string | undefined> = [];
@@ -317,11 +322,13 @@ describe('group task card refresh', () => {
       return { id: 'posted' };
     });
     const competingMentionLabels = vi.fn().mockResolvedValueOnce(['Alice Smith']).mockResolvedValue([]);
+    const resolveResultTeammates = vi.fn().mockResolvedValueOnce(teammateIds ?? []).mockResolvedValue([]);
+    const mentions = [...(noRequester ? [] : ['requester-1']), ...(teammateIds ?? [])];
     const journal = taskCardJournal();
     const cards = createGroupTaskCards({
       current: () => true,
       store: () => ({ ...journal, read: () => ({ ...stored }), save(value) { stored = value; } }),
-      deviceId: () => 'desktop', post, competingMentionLabels, edit: async () => ({ revision: 2 }),
+      deviceId: () => 'desktop', post, competingMentionLabels, resolveResultTeammates, continueResult: vi.fn(), edit: async () => ({ revision: 2 }),
       refusal: () => ({ final: false, gone: false }),
       readTask: async () => ({ title: 'Review', state: 'idle' }),
       inputSender: async () => 'child', storedReply: async () => null,
@@ -329,14 +336,50 @@ describe('group task card refresh', () => {
       changed() {},
     });
     await cards.sync();
-    expect(stored.card.outbox?.[0]).toMatchObject({ postText: expected, attempts: 1 });
+    expect(stored.card.outbox?.[0]).toMatchObject({ postText: expected, attempts: 1, ...(teammateIds ? { postMentions: mentions } : {}) });
     stored.card.outbox![0]!.retryAt = Date.now();
     await cards.sync();
     expect(competingMentionLabels).toHaveBeenCalledTimes(rosterReads);
+    expect(resolveResultTeammates).toHaveBeenCalledTimes(teammateIds ? 1 : 0);
     expect(prepared).toEqual([expected, expected]);
     expect(post).toHaveBeenCalledTimes(2);
     expect(post.mock.calls[0]).toEqual(post.mock.calls[1]);
-    expect(post.mock.calls[1]?.[2]).toMatchObject({ mentions: ['requester-1'], content: [{ type: 'text', text: expected }] });
+    expect(post.mock.calls[1]?.[2]).toMatchObject({ mentions, content: [{ type: 'text', text: expected }] });
+    expect(stored.card.outbox).toEqual([]);
+  });
+
+  it('retries teammate continuation after a lost receipt without publishing the result again', async () => {
+    let stored: Record<string, ChatLiveTaskCardRecord> = {
+      card: {
+        taskId: 'child', openerTaskId: 'opener', deviceId: 'desktop', title: 'Review',
+        requesterName: 'Alice', botName: 'Alpha', state: 'idle', roomId: 'room', botId: 'alpha',
+        threadRootId: null, requesterId: 'alice', revision: 1, createdAt: Date.now(),
+        outbox: [{ op: 'result-1', kind: 'result', text: '@Luna please review', postMentions: null }],
+      },
+    };
+    const post = vi.fn(async () => ({ id: 'posted' }));
+    const continueResult = vi.fn().mockRejectedValueOnce(new Error('lost receipt')).mockResolvedValue(undefined);
+    const journal = taskCardJournal();
+    const create = () => createGroupTaskCards({
+      current: () => true,
+      store: () => ({ ...journal, read: () => structuredClone(stored), save(value) { stored = structuredClone(value); } }),
+      deviceId: () => 'desktop', post, continueResult, competingMentionLabels: async () => [],
+      resolveResultTeammates: async () => ['luna'], edit: async () => ({ revision: 2 }),
+      refusal: () => ({ final: false, gone: false }),
+      readTask: async () => ({ title: 'Review', state: 'idle' }),
+      inputSender: async () => 'child', storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+    });
+    await create().sync();
+    expect(stored.card.outbox?.[0]?.continuation).toMatchObject({ messageId: 'posted', teammateIds: ['luna'] });
+    stored.card.outbox![0]!.retryAt = Date.now();
+    await create().sync();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(continueResult.mock.calls).toEqual([
+      ['room', { messageId: 'posted', operationId: expect.any(String), teammateIds: ['luna'], mentions: ['alice', 'luna'] }],
+      continueResult.mock.calls[0],
+    ]);
     expect(stored.card.outbox).toEqual([]);
   });
 
@@ -358,6 +401,7 @@ describe('group task card refresh', () => {
       deviceId: () => 'desktop',
       post: vi.fn(async () => ({ id: 'unused' })),
       competingMentionLabels: async () => [],
+      resolveResultTeammates: async () => [], continueResult: vi.fn(),
       edit,
       readMessage: async () => ({ content: serverContent, revision: serverRevision }),
       refusal: () => ({ final: false, gone: false }),
