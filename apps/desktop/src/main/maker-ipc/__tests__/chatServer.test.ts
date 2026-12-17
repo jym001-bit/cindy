@@ -2557,18 +2557,31 @@ describe('Chat Server result delivery and refresh', () => {
 
   const request = { messageId: '70000000-0000-4000-8000-0000000000aa', authorName: 'Owner', authorKind: 'user' as const,
     excerpt: 'Please fix the login', attachmentCount: 0, attachmentName: null, sequence: 3 };
-  it.each([null, '70000000-0000-4000-8000-000000000009'])('accepts only the created card return and posts the opener answer at its origin (%s)', async threadRootId => {
+  it.each([
+    { threadRootId: null, teammateMentions: true },
+    { threadRootId: '70000000-0000-4000-8000-000000000009', teammateMentions: true },
+    { threadRootId: null, teammateMentions: false },
+    { threadRootId: null, teammateMentions: true, responseMode: 'all' },
+    { threadRootId: null, teammateMentions: true, alreadyQueued: true },
+  ])('publishes the opener answer and continues eligible teammate mentions (%j)', async ({
+    threadRootId, teammateMentions, responseMode = 'mentioned', alreadyQueued = false,
+  }) => {
     const cardId = '70000000-0000-4000-8000-000000000001';
+    const resultId = '70000000-0000-4000-8000-000000000002';
+    const luna = '20000000-0000-4000-8000-000000000002';
     const members = [
       { id: botId, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId, accessRevision: 1 },
       { id: selfId, kind: 'human', name: 'Owner', state: 'joined', ownerActorId: selfId },
+      { id: luna, kind: 'bot', name: 'Luna', state: 'joined', ownerActorId: selfId, accessRevision: 1 },
+      { id: '20000000-0000-4000-8000-000000000003', kind: 'bot', name: 'Former', state: 'left', ownerActorId: selfId, accessRevision: 1 },
     ];
     const posts: Array<{ operationId: string; threadRootId?: string; mentions: string[]; content: unknown[] }> = [];
     deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state: 'idle' as const }));
     deps.readInputSenderTask = vi.fn(async (_id, clientId) => clientId === 'return-input' ? 'task-1' : null);
     fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/me' && teammateMentions) return { body: { actor: { id: selfId }, capabilities: { groupTeammateMentions: 1 } } };
       if (route === '/executions/claim') { const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
-      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+      if (route.endsWith('/snapshot')) return { body: { room: { ...room(roomId), response_mode: responseMode }, members, messages: [], cursor: '1' } };
       if (route === `/conversations/${roomId}/messages/${execution.source_message_id}`) return { body: {
         id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Owner' },
         origin: 'user', deleted: false, threadRootId, content: [{ type: 'text', text: request.excerpt }],
@@ -2578,8 +2591,11 @@ describe('Chat Server result delivery and refresh', () => {
         return { body: { message: { id: cardId, revision: 1 } } };
       }
       if (route === `/conversations/${roomId}/messages` && method === 'POST') {
-        posts.push(body); return { body: { id: cardId, revision: 1 } };
+        posts.push(body); return { body: { id: resultId, revision: 1 } };
       }
+      if (route === `/conversations/${roomId}/executions` && alreadyQueued)
+        return { body: [{ bot_id: luna, source_message_id: resultId, status: 'queued' }] };
+      if (route === `/conversations/${roomId}/messages/${resultId}/continue`) return { body: {} };
       return response(route);
     });
     await start();
@@ -2594,7 +2610,8 @@ describe('Chat Server result delivery and refresh', () => {
     expect(service.captureTaskReturn!('task-1', 'lane', 'other-bot')).toBeNull();
     await service.settleLaneTurn({ ...terminal, resultText: 'Working' });
     await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: 'child-input', resultMessageClientId: 'child-reply', resultText: 'Fixed' });
-    const answer = { ...terminal, activeInputClientId: 'return-input', resultMessageClientId: 'opener-reply', resultText: 'Login fixed' };
+    const resultText = 'Login fixed. @Luna please review. @Luna see the tests. @Bot @Former';
+    const answer = { ...terminal, activeInputClientId: 'return-input', resultMessageClientId: 'opener-reply', resultText };
     await service.settleLaneTurn(answer);
     await service.settleLaneTurn(answer);
     await vi.advanceTimersByTimeAsync(0);
@@ -2602,11 +2619,19 @@ describe('Chat Server result delivery and refresh', () => {
       expect.objectContaining({ threadRootId: threadRootId ?? cardId, content: [{ type: 'text', text: 'Fixed' }] }),
     ]);
     expect(posts.filter(p => p.operationId.startsWith('task-result:'))).toEqual([
-      expect.objectContaining({ ...(threadRootId ? { threadRootId } : {}), mentions: [selfId], content: [
+      expect.objectContaining({ ...(threadRootId ? { threadRootId } : {}), mentions: teammateMentions ? [selfId, luna] : [selfId], content: [
         expect.objectContaining({ namespace: 'cindy.quote', data: expect.objectContaining({ messageId: execution.source_message_id }) }),
-        { type: 'text', text: '@Owner Login fixed' },
+        { type: 'text', text: `@Owner ${resultText}` },
       ] }),
     ]);
+    const continuations = fixture.handle.mock.calls.filter(([route]) => route.endsWith('/continue'));
+    expect(continuations).toHaveLength(teammateMentions && responseMode === 'mentioned' && !alreadyQueued ? 1 : 0);
+    if (continuations.length) {
+      expect(continuations[0]).toEqual([
+        `/conversations/${roomId}/messages/${resultId}/continue`, 'POST',
+        { operationId: expect.stringMatching(/^[0-9a-f-]{36}$/u) },
+      ]);
+    }
     members[0]!.state = 'left';
     await expect(proof!.validate()).rejects.toThrow('GROUP_TASK_RETURN_UNAVAILABLE');
   });

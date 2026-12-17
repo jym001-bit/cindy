@@ -325,6 +325,24 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         isAssistant(m) ? [BOT_GROUP_ASSISTANT_NAME] : [memberName(m, members), publicMemberName(m, members),
           chatGroupHumanDisplayName(m), m.nickname || m.displayName || m.name]);
     },
+    resolveResultTeammates: async (roomId, authorId, text) => {
+      if (!ports.supportsTeammateMentions) return [];
+      const members = await api<Member[]>(`/conversations/${roomId}/members`);
+      const mentionable = mentionableTeammates(members, authorId);
+      return mentionable
+        ? resolveBotGroupMentions(text, { members: mentionable, allLabels: [] }).botIds.filter(target => target !== authorId)
+        : [];
+    },
+    continueResult: async (roomId, { messageId, operationId, teammateIds, mentions }) => {
+      if (!ports.supportsTeammateMentions) return;
+      const { room, members } = await ports.recentSnapshot(roomId);
+      if (!current() || !isGroupRoom(room) || room.archived || room.dissolved_at || room.response_mode !== 'mentioned') return;
+      const mentionedBots = members.filter(member => member.kind === 'bot' && member.state === 'joined' && mentions.includes(member.id));
+      if (!mentionedBots.length || mentionedBots.some(member => !teammateIds.includes(member.id))) return;
+      const executions = await api<RoomExecution[]>(`/conversations/${roomId}/executions`);
+      if (!current() || executions.some(row => row.source_message_id === messageId && teammateIds.includes(row.bot_id))) return;
+      await api(`/conversations/${roomId}/messages/${id.parse(messageId)}/continue`, 'POST', { operationId });
+    },
     edit: (roomId, messageId, actorId, body) => api<{ revision?: number }>(`/conversations/${roomId}/messages/${id.parse(messageId)}`, 'PATCH', body, actorId),
     readMessage: (roomId, messageId) => readMessage(roomId, messageId),
     refusal: error => error instanceof ChatResponseError
@@ -739,12 +757,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         ...omitted, ...recentLines],
     };
   }
-  function mentionableTeammates(snapshot: Snapshot, speakerId: string) {
+  function mentionableTeammates(members: readonly Member[], speakerId: string) {
     if (!ports.supportsTeammateMentions) return undefined;
-    const bots = snapshot.members.filter(member => member.kind === 'bot' && member.state === 'joined');
+    const bots = members.filter(member => member.kind === 'bot' && member.state === 'joined');
     if (!bots.some(member => member.id !== speakerId)) return undefined;
-    return bots.map(member => ({ botId: member.id, name: agentMemberName(member, snapshot.members),
-      displayName: member.displayName, nickname: member.nickname, aliases: [publicMemberName(member, snapshot.members)] }));
+    return bots.map(member => ({ botId: member.id, name: agentMemberName(member, members),
+      displayName: member.displayName, nickname: member.nickname, aliases: [publicMemberName(member, members)] }));
   }
 
   function selectReplyQuote(run: Running, members: Member[], source: Message, original: Message | undefined, history: Message[], targetThreadRootId: string | null = source.threadRootId) {
@@ -836,7 +854,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const rawWords = bodyText(source).trim();
       const words = topicTitle ? (rawWords ? `${topicTitle}\n\n${rawWords}` : topicTitle) : rawWords;
       let message = formatGroupRequest({ words, heading, background });
-      run.mentionable = mentionableTeammates(s, execution.bot_id);
+      run.mentionable = mentionableTeammates(s.members, execution.bot_id);
       if (run.mentionable?.length) {
         const peers = run.mentionable.filter(member => member.botId !== execution.bot_id);
         const roster = untrustedJsonBlock({ replyToMention: replyMention(source, run),
@@ -1289,7 +1307,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         return { ...promptMessage(m), ...(files.length ? { attachments: files } : {}) };
       };
       const chronological = (messages: Message[]) => [...messages].sort((a, b) => BigInt(a.seq) < BigInt(b.seq) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0);
-      if (!digest && !execution.mask_owner_id) run.mentionable = mentionableTeammates(s, execution.bot_id);
+      if (!digest && !execution.mask_owner_id) run.mentionable = mentionableTeammates(s.members, execution.bot_id);
       const request = { currentRequest: source ? { ...focusMessage(source), replyToMention: replyMention(source, run), location: thread ? 'thread' : 'main' } : { id: execution.source_message_id, unavailable: true } };
       const talk = run.plan?.kind === 'talk' ? run.plan : undefined;
       const talkAnswerIds = new Set(talk?.steps.filter(step => step.position < execution.plan_step!)
