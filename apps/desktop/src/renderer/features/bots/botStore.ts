@@ -53,6 +53,7 @@ export interface BotCapabilities {
   permissions: 'ask' | 'auto' | 'trusted';
   inputHandoff?: boolean;
   allowSchedulerFollow?: boolean;
+  promptRecommendation?: 'inherit' | 'off';
   projectMode?: boolean;
 }
 
@@ -639,6 +640,7 @@ export function normalizeDbProfile(value: unknown): BotProfile | null {
       toolsets,
       mcpMode: normalizeCapabilityMode(rawCapabilities?.mcpMode),
       mcpServers: normalizeStringList(rawCapabilities?.mcpServers),
+      promptRecommendation: rawCapabilities?.promptRecommendation === 'off' ? 'off' : 'inherit',
       ...(rawCapabilities?.mcpServerNames && typeof rawCapabilities.mcpServerNames === 'object' && !Array.isArray(rawCapabilities.mcpServerNames)
         ? { mcpServerNames: Object.fromEntries(Object.entries(rawCapabilities.mcpServerNames as Record<string, unknown>)
             .filter((entry): entry is [string, string] => typeof entry[1] === 'string')) } : {}),

@@ -34,6 +34,7 @@ export function BotCapabilitySettings({
   skills,
   onChange,
   onInputHandoffChange,
+  onPromptRecommendationChange,
   showCompanionPayloadPlugins,
   expanded,
   onConfigure,
@@ -48,6 +49,7 @@ export function BotCapabilitySettings({
   skills: string[];
   onChange: (kind: Kind, values: string[]) => void;
   onInputHandoffChange?: (allowed: boolean) => void;
+  onPromptRecommendationChange?: (enabled: boolean) => void;
   backRef?: MutableRefObject<(() => Promise<boolean>) | null>;
   leaveRef?: MutableRefObject<(() => Promise<boolean>) | null>;
 }) {
@@ -315,6 +317,11 @@ export function BotCapabilitySettings({
         <ListRow title={t('bots.capabilities.inputHandoff.title')} hint={t('bots.capabilities.inputHandoff.description')} wrapHint
           control={<Switch aria-label={t('bots.capabilities.inputHandoff.title')} checked={capabilities.inputHandoff !== false}
             onCheckedChange={(value) => onInputHandoffChange(value === true)} />} />
+        {onPromptRecommendationChange && matches(t('bots.capabilities.promptRecommendation.title'), t('bots.capabilities.promptRecommendation.description')) ? (
+          <ListRow title={t('bots.capabilities.promptRecommendation.title')} hint={t('bots.capabilities.promptRecommendation.description')} wrapHint
+            control={<Switch aria-label={t('bots.capabilities.promptRecommendation.title')} checked={capabilities.promptRecommendation !== 'off'}
+              onCheckedChange={(value) => onPromptRecommendationChange(value === true)} />} />
+        ) : null}
       </Group>,
     );
   }

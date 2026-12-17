@@ -748,6 +748,7 @@ export function BotSettings({
               backRef={capabilityBackRef}
               leaveRef={capabilityLeaveRef}
               onInputHandoffChange={(allowed) => updateCapability('inputHandoff', allowed)}
+              onPromptRecommendationChange={(enabled) => updateCapability('promptRecommendation', enabled ? 'inherit' : 'off')}
               bot={bot}
               capabilities={capabilities}
               skills={selectedSkills}

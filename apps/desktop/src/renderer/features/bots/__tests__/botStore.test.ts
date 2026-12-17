@@ -8,6 +8,7 @@ import {
   duplicateBotProfile,
   getBotProfiles,
   ensureBotProfilesLoaded,
+  normalizeDbProfile,
   removeBotProfile,
   retryBotInvitation,
   setCanonicalBotSession,
@@ -679,5 +680,38 @@ describe('保存失败只回滚自己那一行', () => {
 
     rejectorFor(bot.id)(new Error('cleanup'));
     await secondWrite;
+  });
+});
+
+describe('normalizeDbProfile — 伙伴级输入推荐开关', () => {
+  const profileWithCapabilities = (capabilities: Record<string, unknown>) => ({
+    id: 'prompt-recommendation-bot',
+    name: '算法教练',
+    description: '',
+    avatar: '🤖',
+    avatarColor: 'violet',
+    enabled: true,
+    createdAt: 123,
+    skills: [],
+    sessions: [],
+    capabilities,
+  });
+
+  beforeEach(() => {
+    vi.stubGlobal('window', {
+      electronAPI: {},
+      localStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined, length: 0, key: () => null },
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('promptRecommendation=off 归一为 off,其余值与缺省归一为 inherit', () => {
+    expect(normalizeDbProfile(profileWithCapabilities({ harness: 'claude', promptRecommendation: 'off' }))?.capabilities.promptRecommendation).toBe('off');
+    expect(normalizeDbProfile(profileWithCapabilities({ harness: 'claude', promptRecommendation: 'inherit' }))?.capabilities.promptRecommendation).toBe('inherit');
+    expect(normalizeDbProfile(profileWithCapabilities({ harness: 'claude', promptRecommendation: 'always' }))?.capabilities.promptRecommendation).toBe('inherit');
+    expect(normalizeDbProfile(profileWithCapabilities({ harness: 'claude' }))?.capabilities.promptRecommendation).toBe('inherit');
   });
 });

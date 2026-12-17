@@ -1,9 +1,9 @@
 import type { AgentKind } from '@cindy/maker-core';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { getDbClient } from '../localDb/client/current.js';
-import { sessions } from '../localDb/schema.js';
+import { botProfiles, botProfileVersions, botSessionLinks, sessions } from '../localDb/schema.js';
 import { regenerateTitleMaterial } from '../localDb/latestMessageText.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -98,6 +98,17 @@ export interface RegisterMakerTitleIpcOptions {
 
 class PromptPredictionPendingError extends Error {}
 
+function botPromptRecommendationDisabled(capabilitiesJson: string | null): boolean {
+  if (typeof capabilitiesJson !== 'string' || !capabilitiesJson) return false;
+  try {
+    const parsed: unknown = JSON.parse(capabilitiesJson);
+    return !!parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      && (parsed as Record<string, unknown>).promptRecommendation === 'off';
+  } catch {
+    return false;
+  }
+}
+
 async function readPromptPredictionSession(sessionId: string) {
   const [row] = await getDbClient()
     .drizzle.select({
@@ -109,10 +120,20 @@ async function readPromptPredictionSession(sessionId: string) {
       updatedAt: sessions.updatedAt,
       activeTurnStartedAt: sessions.activeTurnStartedAt,
       lastTurnEndedAt: sessions.lastTurnEndedAt,
+      botCapabilitiesJson: botProfileVersions.capabilitiesJson,
     })
     .from(sessions)
+    .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
+    .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+    .leftJoin(
+      botProfileVersions,
+      and(
+        eq(botProfileVersions.botId, botProfiles.id),
+        eq(botProfileVersions.version, botProfiles.currentVersion),
+      ),
+    )
     .where(eq(sessions.id, sessionId));
-  return row;
+  return row ? { ...row, promptRecommendationOff: botPromptRecommendationDisabled(row.botCapabilitiesJson) } : row;
 }
 
 export function createPromptRecommendationCore(ports: {
@@ -143,6 +164,7 @@ export function createPromptRecommendationCore(ports: {
     ) {
       return null;
     }
+    if (sessionRow.promptRecommendationOff) return null;
     if (options.isSessionTurnPendingCompletion?.(sessionId)) throw new PromptPredictionPendingError();
 
     const dbAgentKind = predictionAgentKindOf(sessionRow.agentKind);
@@ -170,6 +192,7 @@ export function createPromptRecommendationCore(ports: {
           (latest.workingDir ?? null) !== (sessionRow.workingDir ?? null) ||
           ports.stopped(sessionId) ||
           wasPromptPredictionSessionCancelled(sessionId, completionRevision, ownerScope)) return null;
+      if (latest.promptRecommendationOff) return null;
       if (options.isSessionTurnPendingCompletion?.(sessionId)) throw new PromptPredictionPendingError();
       return prompt;
     };
@@ -217,6 +240,7 @@ export function createPromptRecommendationCore(ports: {
       ) {
         return null;
       }
+      if (latestSessionRow.promptRecommendationOff) return null;
       if (latestSessionRow.updatedAt !== sessionRow.updatedAt) {
         log.debug('predict-prompt session updated during drain — rejecting', { sessionId });
         return null;

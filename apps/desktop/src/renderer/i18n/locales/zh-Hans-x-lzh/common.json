@@ -14883,6 +14883,10 @@
         "title": "代书",
         "description": "遇须君亲书之登录信息、密码或验证码，许此同伴请君于任一设备填之。君所填者不交予它。"
       },
+      "promptRecommendation": {
+        "title": "荐下一句",
+        "description": "闭之，则与此同伴语毕，不复测君之下句；他谈如故。"
+      },
       "intro": "择此同伴可用之技艺、器具与 MCP，自下一讯始行。",
       "projectIntro": "此同伴之本机法器技艺，承自所属之案。",
       "alwaysOn": "常开",
