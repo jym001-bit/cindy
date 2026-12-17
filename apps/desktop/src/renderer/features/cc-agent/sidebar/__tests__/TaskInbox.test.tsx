@@ -280,6 +280,25 @@ it.each(['worker question', 'failed automation'] as const)('keeps a remote %s Pe
   if (fromWorker) expect(inSection(working, 'studio')).not.toBeNull();
 });
 
+it.each(['connected', 'connecting', 'disconnected'] as const)('projects a running remote Worker onto its Lead only while the device is %s', status => {
+  const device = `worker-${status}`;
+  const lead = { id: `lead-${status}`, title: 'Lead', status: 'active', orcaRole: 'lead', deviceLinkDeviceId: device } as Session;
+  const worker = { id: `worker-${status}`, title: 'Worker', status: 'active', orcaRole: 'worker', orcaLeadSessionId: lead.id } as Session;
+  if (status === 'connected') {
+    remoteProjectsStore.setDeviceSessions(device, 'Worker host', [worker]);
+  } else {
+    remoteProjectsStore.hydrateFromCache([{ deviceId: device, deviceName: 'Worker host', sessions: [worker] }]);
+    if (status === 'disconnected') remoteProjectsStore.markDeviceDisconnected(device);
+  }
+  act(() => applyRemoteSessionActivity(device, { sessionId: worker.id, phase: 'running', attention: false }));
+  const view = render(<TaskInbox sessions={[lead]} priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set() }}
+    runningSessionIds={new Set()} attachedSessionIds={new Set()} notifications={new Set()}
+    onSessionClick={() => {}} onAction={() => {}} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}} />);
+  const [pending, working] = view.container.querySelectorAll('section');
+  expect(working.contains(screen.getByTestId('row'))).toBe(status === 'connected');
+  expect(pending.contains(screen.getByTestId('row'))).toBe(status !== 'connected');
+});
+
 it('commits explicit moves before another restore while hovering another task’s Done button', () => {
   const task = (id: string, status = 'active') => ({ id, title: id, status }) as Session;
   const props: Parameters<typeof TaskInbox>[0] = {
